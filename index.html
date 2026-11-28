@@ -550,12 +550,12 @@ function compute() {
   const drivers = S.drivers.map(d => {
     const s = ds[d.id], a = currentAssignForDriver(d.id);
     const st = d.settlement || null;
-    const settleAmt = st ? (Number(st.depositUsed) || 0) + (Number(st.writeOff) || 0) - (Number(st.refund) || 0) : 0;
+    const settleAmt = st ? (Number(st.depositUsed) || 0) + (Number(st.writeOff) || 0) - (Number(st.refund) || 0) + (Number(st.transfer) || 0) : 0;
     const balance = (Number(d.openingBalance) || 0) + s.expAll + s.chgAll - s.payAll - s.credAll - settleAmt;
     const rate = a ? Number(a.rate) || 0 : 0;
     const daysBehind = rate ? balance / rate : 0;
     let status = "good", statusLabel = "Up to date";
-    if (st && Math.abs(balance) <= 1) { status = "neutral"; statusLabel = "Settled"; }
+    if (st && Math.abs(balance) <= 1) { status = "neutral"; statusLabel = st.transfer != null ? "Moved" : "Settled"; }
     else if (balance < -1) { status = "good"; statusLabel = "In credit"; }
     else if (balance > 1) { if (daysBehind > Number(S.settings.arrearsDays || 2)) { status = "bad"; statusLabel = "In arrears"; } else { status = "warn"; statusLabel = "Slightly behind"; } }
     return { ...d, ...s, balance, rate, daysBehind, assign: a, status, statusLabel, collRateP: s.expP + s.chgP ? s.payP / (s.expP + s.chgP) : NaN };
@@ -1264,17 +1264,17 @@ function driverDetail(c, id) {
   const st = d.settlement;
   const lastEnd = hist.length && hist.every(a => a.end) ? hist.map(a => a.end).sort().pop() : "";
   const left = st && st.leftDate ? st.leftDate : (d.status === "left" ? lastEnd : "");
-  const banner = st ? `<div class="banner" style="background:var(--accent-soft)">${left ? `Left the fleet on ${fmtDate(left)}. ` : ""}Settled ${fmtDate(st.date)}: ${[
+  const banner = st && st.transfer != null ? `<div class="banner" style="background:var(--accent-soft)">Moved to ${esc(st.toName || "another fleet")} on ${fmtDate(st.date)}${Number(st.transfer) ? `, carrying a balance of ${ksh(st.transfer)}` : ""}${Number(st.depositMoved) ? ` and a deposit of ${ksh(st.depositMoved)}` : ""}. Earlier payments and history stay here.</div>` : st ? `<div class="banner" style="background:var(--accent-soft)">${left ? `Left the fleet on ${fmtDate(left)}. ` : ""}Settled ${fmtDate(st.date)}: ${[
       Number(st.depositUsed) ? `used deposit ${ksh(st.depositUsed)}` : "",
       Number(st.writeOff) ? `wrote off ${ksh(st.writeOff)}` : "",
       Number(st.refund) ? `refunded ${ksh(st.refund)}` : ""].filter(Boolean).join(", ") || "nothing owed either way"}${st.note ? ` · ${esc(st.note)}` : ""}</div>`
     : left ? `<div class="banner">Left the fleet on ${fmtDate(left)}.${Math.abs(d.balance) > 1 ? ` ${d.balance > 0 ? `Still owes ${ksh(d.balance)}` : `${ksh(-d.balance)} in credit`}: settle it when you've agreed how.` : ""}</div>` : "";
   const totalPaid = d.payAll + d.credAll;
-  const deposit = Number(d.deposit) || 0, depUsed = st ? Number(st.depositUsed) || 0 : 0;
-  const settleBtn = S.canManage && !d.assign ? (st ? `<button class="btn sm" data-action="settle-driver" data-v="${id}">Edit settlement</button>` : `<button class="btn sm" data-action="settle-driver" data-v="${id}">Settle and close</button>`) : "";
+  const deposit = Number(d.deposit) || 0, depUsed = st ? (Number(st.depositUsed) || 0) + (Number(st.depositMoved) || 0) : 0;
+  const settleBtn = S.canManage && !d.assign && !(st && st.transfer != null) ? (st ? `<button class="btn sm" data-action="settle-driver" data-v="${id}">Edit settlement</button>` : `<button class="btn sm" data-action="settle-driver" data-v="${id}">Settle and close</button>`) : "";
   return `${banner}<div class="section"><div class="row-actions"><button class="btn sm" data-action="back">← All drivers</button></div>
   <div class="section-head"><h2>${esc(d.name)}</h2>${pill(d.status, d.statusLabel)}</div>
-  <div class="row-actions">${S.canWrite ? `<button class="btn primary sm" data-action="new-payment" data-v="${id}">Record payment</button><button class="btn sm" data-action="edit-driver" data-v="${id}">Edit driver</button><button class="btn sm" data-action="new-assign" data-v="driver:${id}">${d.assign ? "Change car" : "Assign to car"}</button>` : ""}${settleBtn}<button class="btn sm" data-action="statement" data-v="${id}">Share statement</button></div>
+  <div class="row-actions">${st && st.transfer != null && raw0(id).movedTo ? `<button class="btn primary sm" data-action="org-driver" data-v="${esc(raw0(id).movedTo.fleetId + "|" + raw0(id).movedTo.driverId)}">Open in ${esc(st.toName || "their new fleet")}</button>` : ""}${S.canWrite && !(st && st.transfer != null) ? `<button class="btn primary sm" data-action="new-payment" data-v="${id}">Record payment</button><button class="btn sm" data-action="edit-driver" data-v="${id}">Edit driver</button><button class="btn sm" data-action="move-driver" data-v="${id}">${d.assign ? "Change car" : "Assign to car"}</button>` : ""}${settleBtn}<button class="btn sm" data-action="statement" data-v="${id}">Share statement</button></div>
   <div class="card"><div class="detail-grid">
     <div><span>Balance</span><b style="color:${d.balance > 1 ? "var(--bad)" : "var(--good)"}">${d.balance > 1 ? ksh(d.balance) + " owed" : d.balance < -1 ? ksh(-d.balance) + " credit" : "KSh 0"}</b></div>
     <div><span>Days behind</span><b>${d.balance > 1 && d.rate ? d.daysBehind.toFixed(1) : "0"}</b></div>
@@ -1720,7 +1720,7 @@ function formAssign(pre, rec) {
   const driverId = r.driverId || (pre && pre.startsWith("driver:") ? pre.slice(7) : "");
   const prevRate = carId && currentAssignForCar(carId) ? currentAssignForCar(carId).rate : "";
   openForm(rec ? "Edit assignment" : "Assign driver to car", [
-    { id: "carId", label: "Car", type: "select", options: carOpts("Choose car"), value: carId, required: true },
+    { id: "carId", label: "Car", type: "select", options: rec ? carOpts("Choose car") : freeCarOpts(carId), value: carId, required: true, hint: rec ? "" : "Cars that already have a driver aren\u2019t listed." },
     { id: "driverId", label: "Driver", type: "select", options: driverOpts("Choose driver"), value: driverId, required: true },
     { id: "rate", label: "Daily rate (KSh)", type: "number", value: r.rate ?? prevRate, required: true, half: true },
     { id: "restDay", label: "Rest day", type: "select", options: [["", "No rest day"]].concat(DAYS.map((d, i) => [String(i), d])), value: r.restDay ?? "0", half: true },
@@ -2050,17 +2050,19 @@ function renderChrome() {
   }
 }
 
-function saveSummary(c) {
+function saveSummary(c, immediate) {
   if (!S.fleet || !S.canManage) return;
   const m = monthOf(c.T), fm = c.fleetM[m] || { rev: 0, cost: 0, exp: 0 };
   const sum = { month: m, collected: Math.round(fm.rev), expected: Math.round(fm.exp), costs: Math.round(fm.cost), net: Math.round(fm.rev - fm.cost), arrears: Math.round(c.tot.arrears), cars: c.cars.filter(x => !x.soldDate || x.soldDate > c.T).length, drivers: S.drivers.filter(d => d.status !== "left" && !(d.settlement && d.settlement.date)).length, driving: c.drivers.filter(d => d.assign).length, alerts: c.alerts.filter(a => a.sev === "bad").length };
+  sum.driverStats = driverStats(c);
   const key = JSON.stringify(sum);
-  if (key === S._sumKey) return;
+  if (key === S._sumKey && !immediate) return;
   const prev = S.fleetMeta && S.fleetMeta.summary ? JSON.stringify(S.fleetMeta.summary) : null;
   S._sumKey = key;
-  if (key === prev) return;
+  if (key === prev && !immediate) return;
   clearTimeout(saveSummary._t);
   const fid = S.fleet;
+  if (immediate) return S.raw.doc(fleetBase(fid)).update({ summary: sum, summaryAt: new Date().toISOString() }).catch(() => {});
   saveSummary._t = setTimeout(() => { if (S.fleet === fid) S.raw.doc(fleetBase(fid)).update({ summary: sum, summaryAt: new Date().toISOString() }).catch(() => {}); }, 1500);
 }
 
@@ -2091,6 +2093,139 @@ function saveStatements(c) {
 
 const ownersOf = fid => (S.accessBy[fid] || []).filter(a => a.role === "owner").map(a => a.name || "Owner");
 
+// The month's figures for each driver, kept on the fleet's summary so the Fleets page can rank everyone together
+function driverStats(c) {
+  let cm = c;
+  if (S.period !== "month") { const p = S.period; S.period = "month"; try { cm = compute(); } finally { S.period = p; } }
+  const fin = x => isFinite(x) ? Math.round(x * 1000) / 1000 : null;
+  return perfDrivers(cm).map(r => { const d = S.drivers.find(x => x.id === r.id) || {};
+    return { id: r.id, personId: d.personId || (S.fleet + "_" + r.id), name: r.name, car: r.sub, coll: fin(r.coll), onTime: fin(r.onTime), absentRate: fin(r.absentRate), absent: r.absent, report: fin(r.report), kmDay: fin(r.kmDay), charges: Math.round(r.charges || 0), inc: r.inc, behind: fin(r.behind) || 0, due: r.due }; });
+}
+function orgDrivers() {
+  const m = monthOf(todayStr());
+  const rows = [];
+  for (const f of S.fleets) { const sm = f.summary; if (!sm || sm.month !== m || !sm.driverStats) continue; for (const d of sm.driverStats) rows.push({ ...d, fid: f.id, fleet: f.name || "Fleet" }); }
+  const stale = S.fleets.filter(f => !f.summaryAt || String(f.summaryAt).slice(0, 10) < todayStr()).length;
+  const head = `<div class="section-head" style="margin:18px 0 8px"><h2>All drivers \u00b7 ${fmtMonth(m)}</h2>${S.canManage ? `<button class="btn sm" data-action="refresh-all">${S.bgRefresh ? "Refreshing\u2026" : "Refresh figures"}</button>` : ""}</div>`;
+  if (!rows.length) return head + `<div class="card empty small">No driver figures yet for ${fmtMonth(m)}. Tap <b>Refresh figures</b> to work them out for every fleet.</div>`;
+  for (const r of rows) for (const k of ["coll", "onTime", "report", "kmDay"]) if (r[k] == null) r[k] = NaN;
+  scoreRows(rows, [{ key: "coll", weight: 35 }, { key: "onTime", weight: 20 }, { key: "absentRate", weight: 15, low: true }, { key: "charges", weight: 10, low: true }, { key: "inc", weight: 5, low: true }, { key: "report", weight: 10 }, { key: "kmDay", weight: 5 }]);
+  rows.sort((a, b) => (isFinite(b.score) ? b.score : -1) - (isFinite(a.score) ? a.score : -1));
+  const multi = S.fleets.length > 1;
+  return head + `<div class="lb">${rows.map((r, i) => { const low = isFinite(r.score) && r.score < 40 && rows.length > 2;
+    return `<div class="lb-row${low ? " low" : ""}" data-action="org-driver" data-v="${esc(r.fid + "|" + r.id)}" role="button" tabindex="0"><span class="lb-rank${i < 3 ? " r" + (i + 1) : ""}">${i + 1}</span>
+      <div><div class="lb-name">${esc(r.name)}${low ? ` <span class="small" style="color:var(--bad)">needs a look</span>` : ""}</div><div class="lb-sub">${esc(r.car || "")}${multi ? " \u00b7 " + esc(r.fleet) : ""} \u00b7 paid ${pct(r.coll)} \u00b7 pays daily ${pct(r.onTime)}${r.absent ? " \u00b7 " + r.absent + " absent" : ""}${r.behind > 0.5 ? " \u00b7 " + r.behind.toFixed(1) + " days behind" : ""}</div><div class="lb-bar"><i style="width:${isFinite(r.score) ? Math.max(6, r.score) : 0}%"></i></div></div>
+      <div class="lb-val">${isFinite(r.score) ? r.score + "/100" : "\u2014"}</div></div>`; }).join("")}</div>
+    <p class="small muted" style="margin:8px 0 0">Ranked across every fleet: collection 35%, paying every day 20%, absences 15%, mileage reporting 10%, fines and damage 10%, incidents 5%, km per day 5%.${stale ? ` ${stale} fleet${stale === 1 ? " hasn\u2019t" : "s haven\u2019t"} been refreshed today.` : ""}</p>`;
+}
+// Open every fleet in turn, out of sight, to bring its figures up to date
+async function refreshAll() {
+  if (S.bgRefresh || !S.canManage) return;
+  const back = S.fleet; S.bgRefresh = true; render();
+  const wait = (ms) => new Promise(r => setTimeout(r, ms));
+  let done = 0;
+  for (const f of S.fleets) {
+    resetFleetState(); S.fleet = f.id; S.fleetMeta = f; loadFleet();
+    const t0 = Date.now();
+    while (!(Object.values(S.coreReady).every(Boolean) && S.recordsReady) && Date.now() - t0 < 25000) await wait(200);
+    if (Object.values(S.coreReady).every(Boolean)) { try { S.calc = compute(); await saveSummary(S.calc, true); } catch (e) {} }
+    done++; toast(`Updated ${done} of ${S.fleets.length}: ${f.name || "fleet"}`);
+  }
+  resetFleetState(); S.fleet = null; S.fleetMeta = null; S.bgRefresh = false;
+  if (back) selectFleet(back); else render();
+  toast("All fleets are up to date");
+}
+
+// ---- Moving a driver to any free car, in this fleet or another ----
+const raw0 = id => S.drivers.find(x => x.id === id) || {};
+function freeCarOpts(keep) {
+  return carOpts("Choose car").filter(([id]) => !id || id === keep || !currentAssignForCar(id));
+}
+async function freeCarsAllFleets() {
+  const T = todayStr(), out = [];
+  for (const f of S.fleets) {
+    let cars, assigns;
+    if (f.id === S.fleet) { cars = S.cars; assigns = S.assigns; }
+    else { try { [cars, assigns] = await Promise.all([S.raw.collection(`${fleetBase(f.id)}/cars`).get().then(snapRows), S.raw.collection(`${fleetBase(f.id)}/assignments`).get().then(snapRows)]); } catch (e) { cars = []; assigns = []; } }
+    for (const c of cars) {
+      if (c.soldDate && c.soldDate <= T) continue;
+      if (assigns.some(a => a.carId === c.id && a.start <= T && (!a.end || a.end >= T))) continue;
+      out.push({ fid: f.id, fleet: f.name || "Fleet", car: c });
+    }
+  }
+  return out.sort((a, b) => (a.fid === S.fleet ? 0 : 1) - (b.fid === S.fleet ? 0 : 1) || String(a.fleet).localeCompare(String(b.fleet)) || String(a.car.plate).localeCompare(String(b.car.plate)));
+}
+// A day the driver is charged for on an assignment (not a rest day, not an excused day off road)
+function chargedOn(a, day) {
+  if (!a || a.start > day || (a.end && a.end < day)) return false;
+  if (a.restDay !== "" && a.restDay != null && Number(a.restDay) === weekday(day)) return false;
+  const dn = S.calc && S.calc.down[a.carId] && S.calc.down[a.carId].get(day);
+  return !(dn && dn.excused);
+}
+async function formMove(driverId) {
+  const d = S.calc && S.calc.drivers.find(x => x.id === driverId), raw = S.drivers.find(x => x.id === driverId);
+  if (!d || !raw) return;
+  toast("Finding free cars\u2026");
+  const free = await freeCarsAllFleets();
+  if (!free.length) { toast("Every car already has a driver. End an assignment first."); return; }
+  const a = d.assign, multi = S.fleets.length > 1;
+  const opts = [["", "Choose a free car"]].concat(free.map(x => [x.fid + "|" + x.car.id, `${x.car.plate}${x.car.make || x.car.model ? " \u00b7 " + [x.car.make, x.car.model].filter(Boolean).join(" ") : ""}${multi ? " \u00b7 " + x.fleet + (x.fid === S.fleet ? " (this fleet)" : "") : ""}`]));
+  openForm(a ? `Move ${d.name} to another car` : `Give ${d.name} a car`, [
+    { id: "car", label: "Car", type: "select", options: opts, value: "", required: true, hint: "Only cars without a driver are listed, from every fleet you manage." },
+    { id: "rate", label: "Daily rate (KSh)", type: "number", value: a ? a.rate : "", required: true, half: true },
+    { id: "restDay", label: "Rest day", type: "select", options: [["", "No rest day"]].concat(DAYS.map((x, i) => [String(i), x])), value: a && a.restDay !== "" && a.restDay != null ? String(a.restDay) : "0", half: true },
+    { id: "start", label: "From", type: "date", value: todayStr(), half: true, hint: "Moving to another fleet happens from today." }
+  ], async v => {
+    if (!v.car) return "Choose the car"; if (!(v.rate > 0)) return "Enter the daily rate";
+    const [fid, carId] = v.car.split("|"), target = free.find(x => x.fid === fid && x.car.id === carId);
+    const restDay = v.restDay === "" ? "" : Number(v.restDay);
+    if (fid === S.fleet) {
+      const start = v.start || todayStr();
+      if (a && start <= a.start) return `The current car started on ${fmtDate(a.start)}. Choose a later date, or edit that assignment from the car's page.`;
+      const ok = await save(async () => {
+        if (a) await S.db.collection("assignments").doc(a.id).update({ end: addDays(start, -1) });
+        await S.db.collection("assignments").doc().set({ carId, driverId, rate: v.rate, restDay, start, end: "", updatedAt: new Date().toISOString() });
+      }, `${d.name} moved to ${target.car.plate}`);
+      if (ok) postEvent(S.fleet, "driver:" + driverId, "move", `You now drive ${target.car.plate} at ${ksh(v.rate)} a day from ${fmtDate(start)}.`);
+      return ok;
+    }
+    return moveAcross(d, raw, a, target, v.rate, restDay);
+  }, { intro: multi ? "Owners don't need to be involved: drivers can move between any fleets you manage. Moving to another fleet carries their balance and deposit across; their history stays where it was." : "" });
+}
+async function moveAcross(d, raw, a, target, rate, restDay) {
+  const T = todayStr(), Y = addDays(T, -1), src = S.fleet, dst = target.fid;
+  const carried = Math.round(((Number(d.balance) || 0) - (a && chargedOn(a, T) ? Number(a.rate) || 0 : 0)) * 100) / 100;
+  const st0 = raw.settlement || {};
+  const depLeft = Math.max(0, (Number(raw.deposit) || 0) - (Number(st0.depositUsed) || 0) - (Number(st0.depositMoved) || 0));
+  if (!confirm(`Move ${d.name} to ${target.car.plate} in ${target.fleet} from today?\n\n${carried > 1 ? "They owe " + ksh(carried) + ", which moves with them." : carried < -1 ? "Their credit of " + ksh(-carried) + " moves with them." : "Their balance is clear."}${depLeft ? "\nTheir deposit of " + ksh(depLeft) + " moves too." : ""}\nPayments and history stay in ${(S.fleetMeta && S.fleetMeta.name) || "this fleet"}.`)) return false;
+  const newRef = S.raw.collection(`${fleetBase(dst)}/drivers`).doc(), newId = newRef.id, now = new Date().toISOString();
+  const personId = raw.personId || (src + "_" + raw.id);
+  let priv = null;
+  try { const p = await S.db.doc(`drivers/${raw.id}/private/details`).get(); priv = p.exists ? p.data() : null; } catch (e) {}
+  const logins = (S.accessBy[src] || []).filter(x => x.role === "driver" && x.driverId === raw.id);
+  const keep = ["name", "phone", "licenseExpiry", "psvBadgeExpiry", "notes"];
+  const copy = {}; for (const k of keep) if (raw[k] != null) copy[k] = raw[k];
+  const ok = await save(async () => {
+    // the new fleet: same person, a fresh record that starts with the balance and deposit they bring
+    await newRef.set({ ...copy, status: "active", startDate: T, openingBalance: carried, deposit: depLeft, personId, movedFrom: { fleetId: src, driverId: raw.id, on: T }, updatedAt: now });
+    if (priv) await S.raw.doc(`${fleetBase(dst)}/drivers/${newId}/private/details`).set({ ...priv, updatedAt: now });
+    await S.raw.collection(`${fleetBase(dst)}/assignments`).doc().set({ carId: target.car.id, driverId: newId, rate, restDay, start: T, end: "", updatedAt: now });
+    // the old fleet: the car is handed back yesterday and the balance is marked as moved
+    if (a) { if (a.start <= Y) await S.db.collection("assignments").doc(a.id).update({ end: Y }); else await S.db.collection("assignments").doc(a.id).delete(); }
+    await S.db.collection("drivers").doc(raw.id).update({ status: "left", personId, settlement: { date: T, leftDate: T, transfer: carried, depositMoved: depLeft, toName: target.fleet, note: `Moved to ${target.fleet}` }, movedTo: { fleetId: dst, driverId: newId, on: T }, updatedAt: now });
+    // their app login follows them
+    for (const l of logins) {
+      await S.raw.doc(`${fleetBase(dst)}/access/${l.id}`).set({ uid: l.uid || l.id, role: "driver", driverId: newId, name: l.name || d.name, joinedAt: S.raw.TS, movedFrom: src });
+      await S.raw.doc(`${fleetBase(src)}/access/${l.id}`).delete();
+    }
+  }, `${d.name} moved to ${target.car.plate} in ${target.fleet}`);
+  if (!ok) return false;
+  postEvent(dst, "driver:" + newId, "move", `You now drive ${target.car.plate} at ${ksh(rate)} a day.${Math.abs(carried) > 1 ? ` Your balance of ${ksh(carried)} came with you.` : ""}`);
+  logActivity("moved", "drivers", `${d.name} to ${target.car.plate} (${target.fleet})`, carried);
+  S.fleetCars = {};
+  return true;
+}
+
 function viewOwners() {
   const fl = S.fleets, m = monthOf(todayStr());
   const cur = f => f.summary && f.summary.month === m ? f.summary : null;
@@ -2114,7 +2249,7 @@ function viewOwners() {
       ${s ? `<div class="figs"><div><span>Collected</span><b>${ksh(s.collected)}</b></div><div><span>Expected</span><b>${ksh(s.expected)}</b></div><div><span>Net</span><b>${ksh(s.net)}</b></div><div><span>Drivers owe</span><b>${ksh(s.arrears)}</b></div><div><span>Cars</span><b>${s.cars}</b></div><div><span>Drivers</span><b>${s.drivers != null ? s.drivers : "—"}</b>${s.drivers != null && s.driving !== s.drivers ? `<div class="small muted">${s.driving} with a car</div>` : ""}</div><div><span>Urgent alerts</span><b>${s.alerts}</b></div></div>` : `<p class="small muted" style="margin:8px 0 0">No figures for ${fmtMonth(m)} yet. Open the fleet to calculate them.</p>`}
     </div>`;
   }).join("");
-  return `<div class="section">${head}${kpis}${rows}</div>`;
+  return `<div class="section">${head}${kpis}${orgDrivers()}${rows}</div>`;
 }
 
 function formFleet(rec) {
@@ -4071,6 +4206,9 @@ document.addEventListener("click", async e => {
     case "new-car": formCar(); break;
     case "new-driver": formDriver(); break;
     case "new-assign": formAssign(v); break;
+    case "move-driver": formMove(v); break;
+    case "refresh-all": refreshAll(); break;
+    case "org-driver": { const [fid, did] = v.split("|"); S.detail = "driver:" + did; if (S.fleet === fid) { location.hash = "drivers"; render(); } else { selectFleet(fid); setTimeout(() => { location.hash = "drivers"; }, 50); } break; }
     case "edit-settings": formSettings(); break;
     case "edit-car": formCar(S.cars.find(c => c.id === v)); break;
     case "edit-driver": formDriver(S.drivers.find(d => d.id === v)); break;
